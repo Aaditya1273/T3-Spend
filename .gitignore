@@ -14,7 +14,8 @@ dist/
 
 
 # anything Claude Code related (session state, local MCP config, skills)
-.claude/
+.claude/*
+!.claude/skills/
 .claude.json
 .mcp.json
 **/CLAUDE.local.md

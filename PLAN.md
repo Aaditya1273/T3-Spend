@@ -15,10 +15,11 @@ Users: (a) card owners (humans with a wallet) and (b) the agents acting under th
 ## Current state (recon, 2026-12-11)
 
 The repo is a rebrand of `s0nderlabs/remit` with a bolted-on "Lane D" that accepts
-`did:t3n` headers. The `@terminal3/t3n-sdk` dependency is installed but only used for
+`did:t3n` headers. `@terminal3/t3n-sdk@3.11` is installed but only used for
 `eth_get_address` and `verifyTdxQuote`; there is **no** T3 connection, no vault, no member
-delegation, no activity log. Lane D as written is unsafe (any self-signed message
-authenticates any unbound DID and can mint a card from the server's dev wallet).
+delegation, no activity log. Lane D as written is unsafe: any self-signed message
+authenticates any unbound DID and can mint a card from the server's dev wallet
+(`server/src/mcp/t3n-auth.ts:275`, `mcp/server.ts:173`). It will be removed, not patched.
 
 Documented features that do not exist in code: Stripe/Visa fiat rail, `fiat_pay`,
 `card_credentials`, `/shop` demo merchant. Chain constant is Base Sepolia (84532) while
@@ -33,7 +34,7 @@ docs say mainnet.
 | Spend pipeline, refusals, chain-log confirmation, reconcile sweep | `engine/src/spend.ts` |
 | Freeze / revoke / nuke / rotate | `engine/src/ops.ts` |
 | x402 payer + facilitator | `engine/src/x402.ts` |
-| MCP tool surface (Lane A/B/C/D) | `server/src/mcp/*` |
+| MCP tool surface (Lane A/B/C) | `server/src/mcp/*` |
 | OAuth 2.1 AS for MCP clients | `server/src/oauth/*` |
 | Venice NL → terms draft | `server/src/venice/*` |
 | Dashboard (Privy login, composer, card tree, activity feed) | `packages/dashboard` |
@@ -46,46 +47,112 @@ docs say mainnet.
 | Owner EIP-7702 authorization signature | `users.auth7702_json` plaintext | server, relayer | replayable until code lands |
 | Agent private keys (K_agent) | `cards.k_agent_enc`, AES-GCM under `T3SPEND_MASTER_KEY` | server only | master-key compromise = every card |
 | Card bearer secrets | `cards.secret_hash` + `secret_enc` | server, owner (re-view), agent | URL credential leaks |
-| Payment history (recipient, amount, memo, tx) | `charges` table plaintext | server, owner, agent (`card` tool) | spending profile |
+| Payment recipients (addresses the owner pastes into agent prompts) | agent prompt + `charges.to_addr` | **the LLM**, server, owner | address book leaks through chat logs |
+| Third-party API credentials the owner would like the agent to use | nowhere today (owner must paste them into the prompt) | **the LLM** | the single worst leak path |
+| Payment history (amount, memo, tx) | `charges` table plaintext | server, owner, agent (`card` tool) | spending profile |
 | OAuth tokens | `oauth_tokens` (sha-256 only) | server | low |
-| `paid_fetch` target URLs | request only, not stored | server, seller | URL may embed credentials |
 | Third-party API keys (Venice, Basescan) | server env | server | standard |
 | Visa PAN/CVC (`FiatCard` type) | dead code, never populated | — | remove |
 
-## What moves into the T3 private vault
+## What moves into the T3 private vault (decided)
 
-Provisional until Phase 1 docs are read; refined below in "Decisions".
+The vault holds, per owner, keyed by the owner's own DID inside the enclave:
 
-1. **Per-user secrets the agent needs but must never read**: HTTP credentials for paid /
-   authenticated resources the agent fetches on the owner's behalf (`paid_fetch` today
-   sends no auth header; owners cannot let an agent use a subscription API without pasting
-   the key into the prompt). → vault + `{{placeholder}}` in outbound HTTP.
-2. **Owner profile used in agent-facing outputs** (contact email, display name, billing
-   reference): currently absent; if added for receipts/notifications it goes in the vault.
-3. **Not moving**: K_agent keys and the 7702 auth. They are consumed by the server's own
-   signing path (viem), not by outbound HTTP calls, so placeholders cannot substitute
-   them. They stay AES-GCM encrypted; this is documented as a known limit.
+1. **Payee book**: `name → { address, max_per_tx }`. The agent pays by *name*
+   (`pay_payee("landlord", "5")`); the TEE contract answers yes/no against the per-payee cap
+   and returns the address only to the T3 Spend server, which builds the on-chain transfer.
+   The LLM never holds an address.
+2. **Per-host credentials**: `host → { header, value }` (e.g. an API key for a data
+   provider). The agent calls `private_fetch(url)`; the TEE contract injects the credential
+   into the outbound request inside the enclave. Egress is allowed only to hosts the owner
+   listed in their member-delegation grant (`allowed_hosts`). The LLM, the server and the
+   logs never hold the credential.
 
-## Decisions (filled in during Phase 1)
+Stays outside the vault, documented as a known limit: K_agent keys and the 7702 auth.
+They feed the server's own viem signing path, not an outbound HTTP call, so placeholders
+cannot substitute them. They remain AES-GCM encrypted at rest.
 
-- Identity: each card owner gets their own T3 member DID (created via the org's member
-  delegation flow) and delegates scoped authority to the T3 Spend public agent.
-- Lane D is rebuilt on real T3 primitives: the server verifies agent sessions through
-  the T3 connection, not a bare EIP-191 recovery against an unbound DID.
-- TEE contract: decided after reading the contract docs. Likely NOT needed — spend/limit
-  decisions already run against on-chain enforcers plus the server mirror.
-- Activity page: backed by `client.getActivityLog()`, surfaced in the dashboard.
-- Traction: a `t3_usage` table keyed by member DID counting credits per call, exported as
-  CSV/JSON from an owner-visible admin page. Demo/seed data is tagged `demo=1` and
-  excluded from exports.
+## Architecture (decided after Phase 1 + SDK/runtime probes)
+
+```
+browser (Next.js, Privy wallet) ── Privy token ──▶ Bun server (Hono, engine, SQLite)
+        │ signs SIWE challenge                           │ loopback HTTP + T3_BRIDGE_TOKEN
+        ▼                                                ▼
+   /api/t3/* routes  ◀──────────────────────────  packages/t3 (Node sidecar)
+                                                   ├─ tenant session  (T3N_API_KEY): register contract, maps,
+                                                   │                   addOrganisationMember, fundAgent,
+                                                   │                   getActivityLog (org admin), usage report
+                                                   ├─ agent invoke   (AGENT_API_KEY, stateless, pii_did=owner)
+                                                   └─ user sessions  (per owner; EthSign relayed to Privy)
+                                                            ▼
+                                                   T3N testnet node ── z:<tid>:spend (Rust/WASM TEE contract)
+```
+
+**Why a Node sidecar.** Probed 2026-12-11: `@terminal3/t3n-sdk@5.47` loads and resolves
+the trust anchor under Node in 36 ms; under Bun the WASI shim throws
+`process.binding("tcp_wrap") is not implemented` from a worker thread (the exact crash the
+original authors papered over with a global `uncaughtException` swallow). The engine needs
+`bun:sqlite`, so the two runtimes stay split: all T3 calls live in `packages/t3`.
+
+**Identity.** Each card owner gets their *own* T3N DID, bound to the Privy embedded wallet
+they already have. The sidecar opens a `T3nClient` for the owner with an `EthSign`
+handler that builds the SIWE message (`<domain> wants you to sign in… Nonce: 0x<32-byte
+challenge>`), hands it to the browser, and the Privy wallet `personal_sign`s it. Probed:
+the SDK's own handler signs exactly this text and the reply is `{message, signature}`.
+No second login, no second email, no key for the user to manage.
+
+**Credits for owners.** New DIDs start at zero and owner calls (grant, store) are metered.
+The sidecar, as org admin, runs `addOrganisationMember(ORG_DID, ownerDid)` then
+`fundAgent(ownerDid, toBaseUnits(n))` from the tenant balance (a human member of an org
+you admin is a valid recipient per the SDK docs). Funding is real tenant credit moving to
+a real user; no synthetic traffic.
+
+**Agent.** One org-owned agent (`AGENT_DID`/`AGENT_API_KEY`, created once, funded from the
+tenant balance). It calls the contract with `invoke({ apiKey, request: { pii_did: ownerDid } })`.
+The node refuses the call before the contract runs unless that owner granted that
+function. `on_behalf_of` in the activity log is the owner's DID.
+
+**Consent (Member Delegation).** Dashboard "Terminal 3" panel: connect identity → choose
+which functions (`resolve-payee`, `fetch`) and which hosts the agent may reach → the
+owner's session writes `updateMemberDelegation(fanOutGrant({grantee: AGENT_DID, contract_id,
+scopes: [], allowed_hosts, window}, fns))`. Revoke = `removeMemberDelegationGrants`.
+Status = `getMemberDelegation()`.
+
+**TEE contract `z:<tid>:spend`** (Rust, `tenant-http-placeholders` world; needed because
+outbound HTTP must leave from inside the enclave):
+
+| Function | Caller | Does |
+|---|---|---|
+| `store` | owner only (refuses delegated) | validate + save the vault record under `hex(calling_user_did)` |
+| `forget` | owner only | delete it |
+| `resolve-payee` | agent (granted) | `{payee, amount}` → `{allowed, address?, reason?}`; yes/no against `max_per_tx`; labels `spend_op=resolve, allowed` |
+| `fetch` | agent (granted) | `{url, method?, body?}` → injects the stored credential for the URL's host, calls `http` (or `http-with-placeholders` when the body carries `{{profile.*}}` markers), returns `{status, body}` truncated; never echoes the credential; labels `spend_op=fetch, host` |
+
+**Server (Bun).** Remove Lane D (`t3n-auth.ts`, virtual card, `issue_card`, `attest_charge`,
+the `t3n` headers path) and the stale `@terminal3/t3n-sdk@3.11` dependency. Add
+`server/src/t3/bridge.ts` (typed client for the sidecar) and routes under `/api/t3/*`.
+Add MCP tools `pay_payee` and `private_fetch`, registered only on cards whose owner has a
+live delegation (the tool list stays the capability surface). `pay_payee` = resolve in
+TEE → existing `spend()` pipeline with the resolved address.
+
+**Activity page.** `/activity` in the dashboard, backed by `client.getActivityLog()` from
+the tenant (org-admin) session filtered by `did = ownerDid`, paged on `next_seq` until null.
+
+**Traction (real only).** SQLite table `t3_usage(seq, user_did, agent_did, function,
+outcome, at, demo)` mirrored from the activity log, plus the tenant's `getUsage()` charge
+rows and `getOrgUsageReport()`. Admin page `/admin/traction` (admin token) shows unique
+owner DIDs with ≥1 successful delegated call, calls per DID, credits moved per DID
+(`fundAgent` ledger notes), with CSV/JSON export. `demo=1` rows come only from
+`DEMO_MODE=1` seeding and are excluded from every export.
 
 ## Phases
 
 - [x] 0 Recon (this file)
-- [ ] 1 Learn T3 from docs; install ADK skill
-- [ ] 2 Plain-Node testnet connection script prints tenant DID
-- [ ] 3 Integration: vault + placeholders, member delegation + consent/revoke UI,
-      outbound HTTP with placeholders, activity page, remove mocks
+- [x] 1 Learn T3 from docs; install ADK skill at `.claude/skills/t3n-adk-quickstart/SKILL.md`
+- [ ] 2 Plain-Node testnet connection prints tenant DID — `packages/t3/scripts/connect.ts`
+      written; blocked on `T3N_API_KEY` in `.env`
+- [ ] 3 Integration: contract, sidecar, server routes + MCP tools, consent/vault/activity UI,
+      remove Lane D and mocks
 - [ ] 4 Traction instrumentation + export
 - [ ] 5 Tests, README, DEMO_SCRIPT.md, LAUNCH.md, demo mode
 - [ ] 6 Fresh-clone verify + secret scan
