@@ -126,6 +126,7 @@ Full list with comments: `.env.example`.
 - **Owner sessions are in sidecar memory.** A sidecar restart closes them; the dashboard shows *Session closed* and one signature reconnects. Vault contents are unaffected (they live on the node).
 - **The vault is write-only.** By design the contract exposes no read; the dashboard cannot show you what is sealed, only replace or forget it.
 - **The grant is cached for the tool list.** The server mirrors the owner's grant to decide whether `pay_payee` / `private_fetch` appear; the node enforces the real grant on every call regardless of the cache.
+- **Egress refusals arrive as a bare HTTP 400.** The stateless `invoke` drops the node's body by design, so a `private_fetch` to a host outside the grant reports `invoke request failed: server returned HTTP 400` rather than the node's reason. `private_fetch` adds `User-Agent: t3spend-vault/0.1` unless the agent sets one (GitHub and others refuse UA-less requests).
 - **Pre-existing engine tests that hit a live RPC fail offline** (9 in engine, 6 in server); they failed identically before this work and are unrelated to Terminal 3.
 
 ## Repository map

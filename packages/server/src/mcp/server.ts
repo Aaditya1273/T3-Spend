@@ -233,7 +233,9 @@ export function buildMcpServer(deps: AppDeps, card: CardRow): McpServer {
         annotations: { openWorldHint: true },
       },
       async (args: { url: string; method?: string; headers?: Record<string, string>; body?: string }) =>
-        run(() => bridge.fetch(t3Owner.did, args)),
+        // many APIs (GitHub among them) refuse requests without a User-Agent; the enclave
+        // passes caller headers through, so give it one unless the agent set its own
+        run(() => bridge.fetch(t3Owner.did, { ...args, headers: { "user-agent": "t3spend-vault/0.1", ...(args.headers ?? {}) } })),
     );
   }
 
