@@ -6,6 +6,9 @@
   "description": "Terminal 3 (T3N) integration: the Node sidecar that owns every T3N session, plus the setup scripts. Node only (the SDK's WASM shim does not run under Bun).",
   "scripts": {
     "connect": "node --env-file-if-exists=../../.env scripts/connect.ts",
+    "setup": "node --env-file-if-exists=../../.env scripts/setup.ts",
+    "sidecar": "node --env-file-if-exists=../../.env src/sidecar.ts",
+    "test": "node --test test/",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
