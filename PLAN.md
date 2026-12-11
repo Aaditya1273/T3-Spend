@@ -157,7 +157,9 @@ owner DIDs with ≥1 successful delegated call, calls per DID, credits moved per
 - [x] 5 Tests (`server/test/t3.test.ts` with a fake sidecar; `packages/t3/test`), README, DEMO_SCRIPT.md,
       LAUNCH.md. Demo mode: `demo=1` rows exist only as a tag + exclusion rule; no seeder ships
       (nothing to label as fake). Deploy + video are manual (LAUNCH.md).
-- [ ] 6 Fresh-clone verify + secret scan
+- [x] 6 Fresh clone (2026-12-11): install, cargo test/build, typecheck, sidecar + server + engine tests,
+      dashboard build all pass (same 6+9 pre-existing RPC-dependent failures as before this work);
+      git history scan: no keys, `.env` never committed. Real-contract smoke (`npm run smoke`) passed.
 
 ## Setup record (2026-12-11, testnet)
 
