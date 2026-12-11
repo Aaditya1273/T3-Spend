@@ -109,6 +109,18 @@ export function useRemit() {
     [embeddedWallet, address],
   );
 
+  // --- Terminal 3 identity: personal_sign the SIWE text the T3N node challenged us with.
+  // The node recovers the same embedded-wallet address, so the owner's T3N DID is bound to
+  // the wallet they already have · no second login, no key to manage. ---
+  const signMessage = useCallback(
+    async (message: string): Promise<Hex> => {
+      if (!embeddedWallet || !address) throw new Error("embedded wallet not ready");
+      const provider = await embeddedWallet.getEthereumProvider();
+      return (await provider.request({ method: "personal_sign", params: [stringToHex(message), address] })) as Hex;
+    },
+    [embeddedWallet, address],
+  );
+
   // --- EIP-712 ERC-7710 root delegation (the card's authority grant) ---
   const signDelegation = useCallback(
     async (delegation: UnsignedDelegation): Promise<Hex> => {
@@ -177,6 +189,7 @@ export function useRemit() {
     embeddedReady: walletsReady && !!address,
     sign7702,
     signOnboardProof,
+    signMessage,
     signDelegation,
   };
 }

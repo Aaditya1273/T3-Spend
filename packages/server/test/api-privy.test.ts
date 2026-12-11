@@ -21,6 +21,7 @@ import {
 } from "@t3spend/engine";
 import { createApp } from "../src/app";
 import type { AppDeps } from "../src/deps";
+import { T3Store } from "../src/t3/store";
 import { onboardProofMessage } from "../src/api/privy";
 
 const user = privateKeyToAccount(generatePrivateKey());
@@ -46,6 +47,8 @@ beforeAll(() => {
   };
   const deps: AppDeps = {
     spendMutex: new KeyedMutex(),
+    bridge: null,
+    t3: new T3Store(store.db),
     store,
     relayer: fakeRelayer as unknown as Relayer,
     userSigner: null,

@@ -20,6 +20,7 @@ import {
 } from "@t3spend/engine";
 import { createApp } from "../src/app";
 import type { AppDeps } from "../src/deps";
+import { T3Store } from "../src/t3/store";
 
 
 const MERCHANT = "0xAc36D18d2315c8c1F6e93B9074D3C25e2DC14127";
@@ -56,6 +57,8 @@ beforeAll(() => {
   relayer = new FakeRelayer();
   const deps: AppDeps = {
     spendMutex: new KeyedMutex(),
+    bridge: null,
+    t3: new T3Store(store.db),
     store,
     relayer: relayer as unknown as Relayer,
     userSigner: user,

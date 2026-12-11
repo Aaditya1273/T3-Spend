@@ -149,10 +149,19 @@ owner DIDs with ≥1 successful delegated call, calls per DID, credits moved per
 
 - [x] 0 Recon (this file)
 - [x] 1 Learn T3 from docs; install ADK skill at `.claude/skills/t3n-adk-quickstart/SKILL.md`
-- [ ] 2 Plain-Node testnet connection prints tenant DID — `packages/t3/scripts/connect.ts`
-      written; blocked on `T3N_API_KEY` in `.env`
-- [ ] 3 Integration: contract, sidecar, server routes + MCP tools, consent/vault/activity UI,
-      remove Lane D and mocks
-- [ ] 4 Traction instrumentation + export
-- [ ] 5 Tests, README, DEMO_SCRIPT.md, LAUNCH.md, demo mode
+- [x] 2 Plain-Node testnet connection prints tenant DID (`packages/t3/scripts/connect.ts`, 2026-12-11)
+- [x] 3 Integration: `contracts/spend` (Rust, 7 unit tests, 216 KB WASM, registered as id 1275),
+      `packages/t3` sidecar + idempotent setup, `/api/t3/*`, `pay_payee` + `private_fetch`,
+      `/terminal3` UI, Lane D + fiat/shop mocks removed
+- [x] 4 Traction: `t3_usage` mirror (`t3/sync.ts`), `/api/t3/traction` JSON/CSV, `/admin/traction`
+- [x] 5 Tests (`server/test/t3.test.ts` with a fake sidecar; `packages/t3/test`), README, DEMO_SCRIPT.md,
+      LAUNCH.md. Demo mode: `demo=1` rows exist only as a tag + exclusion rule; no seeder ships
+      (nothing to label as fake). Deploy + video are manual (LAUNCH.md).
 - [ ] 6 Fresh-clone verify + secret scan
+
+## Setup record (2026-12-11, testnet)
+
+Tenant `did:t3n:58f0bfadcc58d898ead75056ffb53d29e76971f3` · org `did:t3n:78a3926a13bf17dfb257ad17c86468f1d1d859dd`
+· agent `did:t3n:c9762576f41d830a4361a5f14a5b85c8e3b61121` (funded 500) · contract
+`z:58f0bfadcc58d898ead75056ffb53d29e76971f3:spend@0.1.0` id **1275** · map `spend-vault` (contract 1275 only).
+Setup rerun confirmed "(reused)" for all four; nothing was created twice.

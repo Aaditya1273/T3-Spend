@@ -12,7 +12,6 @@
     "@hono/mcp": "^0.3.0",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@t3spend/engine": "workspace:*",
-    "@terminal3/t3n-sdk": "^3.11.0",
     "@x402/core": "^2.14.0",
     "hono": "^4.11.3",
     "jose": "^6.2.3",

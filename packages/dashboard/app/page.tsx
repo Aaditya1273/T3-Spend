@@ -523,13 +523,6 @@ function IssueModal({
   const [expiryDays, setExpiryDays] = useState(30);
   const [maxUses, setMaxUses] = useState("");
   const [subcards, setSubcards] = useState(true);
-  // T3N DID binding
-  const [t3nDid, setT3nDid] = useState("");
-  const [t3nMode, setT3nMode] = useState(false);
-  // Auto-disable sub-cards when T3N mode is active (no K_agent to sign sub-delegations)
-  useEffect(() => {
-    if (t3nMode) setSubcards(false);
-  }, [t3nMode]);
   // pay lane
   const [amount, setAmount] = useState("25");
   const [period, setPeriod] = useState(604800);
@@ -661,19 +654,12 @@ function IssueModal({
     }
     setBusy(true);
     try {
-      if (t3nMode && t3nDid.trim()) {
-        // T3N DID-backed issuance: server-signed, delegate = agent's DID address
-        const res = await api.issueCardForDID(name, terms, t3nDid.trim());
-        setIssuedUrl(res.card_url);
-        onIssued();
-      } else {
-        // Standard client-signed issuance: prepare -> sign -> finalize
-        const prep = await api.prepareCard(name, terms, address);
-        const signature = await remit.signDelegation(prep.delegation);
-        const res = await api.finalizeCard(prep.prepare_id, signature);
-        setIssuedUrl(res.card_url);
-        onIssued();
-      }
+      // client-signed issuance: prepare -> sign -> finalize
+      const prep = await api.prepareCard(name, terms, address);
+      const signature = await remit.signDelegation(prep.delegation);
+      const res = await api.finalizeCard(prep.prepare_id, signature);
+      setIssuedUrl(res.card_url);
+      onIssued();
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -898,38 +884,6 @@ function IssueModal({
                       />,
                     )}
                   </div>
-                  <div className="csecrow" style={{ marginTop: 8 }}>
-                    {field(
-                      "T3N Agent DID",
-                      <div className="t3n-input-row">
-                        <input
-                          value={t3nDid}
-                          onChange={(e) => setT3nDid(e.target.value)}
-                          placeholder="did:t3n:…"
-                          style={{ width: 220 }}
-                          data-testid="composer-t3ndid"
-                        />
-                        <span
-                          className={`t3n-toggle${t3nMode ? " active" : ""}`}
-                          onClick={() => setT3nMode((v) => !v)}
-                          title={t3nMode ? "Disable T3N binding" : "Bind card to agent DID"}
-                          style={{
-                            cursor: "pointer",
-                            fontSize: 11,
-                            padding: "4px 8px",
-                            borderRadius: 6,
-                            background: t3nMode ? "var(--accent)" : "var(--surface)",
-                            color: t3nMode ? "#fff" : "var(--body)",
-                            border: `1px solid ${t3nMode ? "var(--accent)" : "var(--line)"}`,
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          <IconShield />
-                          {t3nMode ? "T3N Active" : "T3N"}
-                        </span>
-                      </div>
-                    )}
-                  </div>
                 </div>
 
                 <div className="csec">
@@ -1009,15 +963,9 @@ function IssueModal({
                   Cancel
                 </button>
               )}
-              {t3nMode && t3nDid.trim() ? (
-                <button className="dbtn" onClick={issue} disabled={busy} data-testid="composer-issue-t3n">
-                  {busy ? "Issuing…" : "Issue T3N Card"}
-                </button>
-              ) : (
-                <button className="dbtn" onClick={issue} disabled={busy} data-testid="composer-issue">
-                  {busy ? "Signing…" : "Review + Sign"}
-                </button>
-              )}
+              <button className="dbtn" onClick={issue} disabled={busy} data-testid="composer-issue">
+                {busy ? "Signing…" : "Review + Sign"}
+              </button>
             </div>
           </>
         )}

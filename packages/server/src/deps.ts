@@ -1,14 +1,12 @@
-// Server dependency wiring. ONE process serves MCP + dashboard API + (P3) facilitator
-// + seller + webhooks, routed by hostname. Engine objects are singletons here;
-// tests build their own AppDeps with fakes.
+// Server dependency wiring. ONE process serves MCP + dashboard API, routed by hostname.
+// Engine objects are singletons here; tests build their own AppDeps with fakes.
 
 import { privateKeyToAccount } from "viem/accounts";
-import { isAddress } from "viem";
 import type { Hex } from "viem";
 import { KeyedMutex, Relayer, Store, type DelegationSigner, type FinalizeOpsDeps, type SpendDeps } from "@t3spend/engine";
 import { makePrivyVerifier, type PrivyVerifier } from "./api/privy";
-import { initT3NSDK, t3nConfigFromEnv, type T3NConfig } from "./mcp/t3n-auth";
-
+import { bridgeFromEnv, type Bridge } from "./t3/bridge";
+import { T3Store } from "./t3/store";
 import { veniceChat, type ChatFn } from "./venice/client";
 
 export type AppDeps = {
@@ -29,8 +27,10 @@ export type AppDeps = {
   veniceChat?: ChatFn | null;
   /** Basescan API key for verified-contract labels in compiled drafts (optional) */
   basescanKey?: string | null;
-  /** T3N client configuration for verifying agent DID sessions */
-  t3n?: T3NConfig | null;
+  /** Terminal 3 sidecar client; null = the T3 lane is disabled (no T3_BRIDGE_TOKEN) */
+  bridge: Bridge | null;
+  /** T3 owner bindings + activity mirror (rides the engine's sqlite db) */
+  t3: T3Store;
 };
 
 /** Numeric env with a default that survives the empty string. `Number(x ?? d)` is a trap:
@@ -49,22 +49,7 @@ export async function realDeps(): Promise<AppDeps> {
   const relayer = new Relayer();
   const pk = process.env.T3SPEND_DEV_USER_PK as Hex | undefined;
   const privyAppId = process.env.T3SPEND_PRIVY_APP_ID;
-
-  // Initialize the T3N SDK at boot if enabled
-  if (process.env.T3N_ENABLED === "1") {
-    try {
-      const env = (process.env.T3N_ENVIRONMENT as string) ?? "testnet";
-      await initT3NSDK(env);
-    } catch (e) {
-      console.warn("[t3n] SDK init failed (non-fatal):", String(e));
-    }
-    const t3nConfig = t3nConfigFromEnv();
-    if (t3nConfig.initError) {
-      console.warn("[t3n] SDK initialization warning — Lane D may not work:", t3nConfig.initError);
-    }
-  }
-
-  const deps: AppDeps = {
+  return {
     store,
     relayer,
     userSigner: pk ? privateKeyToAccount(pk) : null,
@@ -73,9 +58,9 @@ export async function realDeps(): Promise<AppDeps> {
     spendMutex: new KeyedMutex(),
     veniceChat: process.env.VENICE_API_KEY ? veniceChat() : null,
     basescanKey: process.env.BASESCAN_API_KEY ?? null,
-    t3n: t3nConfigFromEnv(),
+    bridge: bridgeFromEnv(),
+    t3: new T3Store(store.db),
   };
-  return deps;
 }
 
 /** The card-tree key a spend serializes on: the root ancestor (whole subtree shares budget). */

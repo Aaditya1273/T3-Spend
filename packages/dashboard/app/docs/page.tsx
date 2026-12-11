@@ -253,8 +253,9 @@ export default function DocsPage() {
             </div>
 
             <p className="docp">
-              T3 Spend runs on <b>Base mainnet</b> with real USDC. The only simulated leg is the Visa rail (Stripe
-              test-mode Issuing), labeled honestly wherever it appears.
+              T3 Spend runs on <b>Base Sepolia</b> (chain 84532) with testnet USDC today. The owner&apos;s payee book and
+              API credentials live in a <b>Terminal 3</b> enclave: the agent pays payees by name and calls APIs with
+              credentials it never sees.
             </p>
 
             <div className="docfacts">
@@ -275,11 +276,9 @@ export default function DocsPage() {
                 </div>
               </div>
               <div className="docfact">
-                <div className="fk">Demo merchant</div>
+                <div className="fk">Vault</div>
                 <div className="fv">
-                  <a href="https://shop.s0nderlabs.xyz" target="_blank" rel="noreferrer">
-                    shop.s0nderlabs.xyz
-                  </a>
+                  <Link href="/terminal3">/terminal3</Link>
                 </div>
               </div>
             </div>
@@ -479,8 +478,8 @@ droid     mcp add t3spend https://<host>/c/<secret>/mcp --type http`} />
                 [<code key="t">card</code>, "Every card", "Live state: remaining budget, terms, expiry, recent charges, sub-cards, and the card's on-chain account (the root delegator that holds the USDC and receives contract-call output). Call it first."],
                 [<code key="t">pay</code>, "pay cards", "Send USDC on Base within limits; blocks until confirmed on-chain."],
                 [<code key="t">paid_fetch</code>, "pay cards", "Fetch a URL; on HTTP 402 (x402), pay automatically and return the content."],
-                [<code key="t">fiat_pay</code>, "pay + Stripe", "Buy over Visa rails (simulated) against the same budget; with settlement on, the receipt carries the on-chain tx."],
-                [<code key="t">card_credentials</code>, "pay + Stripe", "Reveal the test-mode virtual Visa for a merchant checkout; every card auto-links one on first need."],
+                [<code key="t">pay_payee</code>, "pay cards + Terminal 3 grant", "Pay one of the owner's saved payees BY NAME. The enclave checks the private payee book and per-payee cap and hands the address to the server only; the agent never sees it."],
+                [<code key="t">private_fetch</code>, "Terminal 3 grant", "HTTPS call made from inside the enclave with the owner's credential for that host injected; egress limited to the owner's allowed hosts."],
                 [<code key="t">execute</code>, "contract cards", "Run scoped contract calls (approve + swap, stake, mint) atomically in one redemption."],
                 [<code key="t">issue_subcard</code>, "sub-cards on", "Mint a tighter child card for a sub-agent; omitted money terms inherit the parent's remaining budget; returns its URL."],
                 [<code key="t">revoke_subcard</code>, "sub-cards on", "Instantly kill a sub-card and its descendants (server-side)."],
@@ -504,8 +503,8 @@ droid     mcp add t3spend https://<host>/c/<secret>/mcp --type http`} />
                 <code>exceeds_parent_terms</code> (issue_subcard); <code>not_your_subcard</code> (revoke_subcard)
               </li>
               <li className="docli">
-                <code>card_frozen</code>, <code>no_fiat_card</code> (the fiat leg); <code>invalid_terms</code> (bad
-                input)
+                <code>payee_not_allowed</code> (pay_payee: unknown_payee, over_payee_max, no_vault);{" "}
+                <code>card_frozen</code>; <code>invalid_terms</code> (bad input)
               </li>
             </ul>
           </Section>
@@ -585,39 +584,54 @@ droid     mcp add t3spend https://<host>/c/<secret>/mcp --type http`} />
 
           {/* ---- Rails ---- */}
           <Section id="rails" title="Payment Rails">
-            <p className="docp">Two payment rails run off one delegation, metered by the same enforcers.</p>
-            <h3>x402 (real, live)</h3>
+            <h3>x402</h3>
             <p className="docp">
               <code>paid_fetch</code> answers an HTTP 402 challenge by paying through the card&apos;s 7710 delegation:
-              real x402 v2 flows on Base mainnet, USDC settled from your wallet through the 1Shot Public Relayer
-              (gasless, fee in USDC).              T3 Spend also ships the first ERC-7710 x402 facilitator
-              (<code>/facilitator/verify</code>, <code>/settle</code>, <code>/supported</code> advertising{" "}
-              <code>assetTransferMethod: erc7710</code>) and a demo seller at <code>/demo/premium-data</code> whose 402
-              points back at it.
+              x402 v2 flows on Base, USDC settled from your wallet through the 1Shot Public Relayer (gasless, fee in
+              USDC). T3 Spend also ships an ERC-7710 x402 facilitator (<code>/facilitator/verify</code>,{" "}
+              <code>/settle</code>, <code>/supported</code> advertising <code>assetTransferMethod: erc7710</code>).
             </p>
-            <h3>Stripe Issuing Visa (simulated)</h3>
+          </Section>
+
+          {/* ---- Terminal 3 ---- */}
+          <Section id="terminal3" title="Terminal 3 Vault">
             <p className="docp">
-              <code>fiat_pay</code> and <code>card_credentials</code> drive a test-mode virtual Visa. When a charge is
-              authorized,              Stripe calls T3 Spend&apos;s real-time auth webhook, which answers approve/decline from the
-              card&apos;s on-chain delegation state inside Stripe&apos;s hard 2-second window (read from a cached
-              snapshot, never an RPC call in the handler). A decline comes back typed, from the card&apos;s terms, not
-              the merchant.
+              Two things an agent should never hold: where your money goes, and the API keys you pay for. T3 Spend
+              keeps both inside a <b>Terminal 3</b> TEE contract (<code>z:&lt;tenant&gt;:spend</code>) and gives the
+              agent two questions instead.
             </p>
-            <p className="docp">
-              With settlement enabled, an approved Visa charge then settles as a <b>real delegated USDC transfer</b>{" "}
-              on Base, through the same enforcers that meter the crypto rail. One budget, two rails. A charge whose
-              settlement cannot land parks <code>settlement_unconfirmed</code> and freezes the card rather than ever
-              releasing its budget.
-            </p>
-            <Note warn>
-              The Visa leg is <b>simulated by design</b>: Stripe test-mode Issuing, no real merchant, no KYC required
-              in test. It is labeled honestly everywhere it appears. The crypto rail and the on-chain settlement move
-              real USDC on Base mainnet.
+            <ul className="docul">
+              <li className="docli">
+                <b>Identity.</b> On <Link href="/terminal3">/terminal3</Link> your embedded wallet signs a sign-in
+                message from the Terminal 3 node and receives its own <code>did:t3n</code>. No second account.
+                Your first connection moves a small welcome credit to that DID so your own calls are metered to you.
+              </li>
+              <li className="docli">
+                <b>Vault.</b> You seal a payee book (<i>name → address, per-payment cap</i>) and per-host credentials
+                (<i>host → header, value</i>) with the contract&apos;s <code>store</code> function. It refuses
+                delegated callers: only you can write or <code>forget</code> your record, and nothing reads it back.
+              </li>
+              <li className="docli">
+                <b>Consent.</b> A Member Delegation grant names which functions the T3 Spend agent may call for you
+                (<code>resolve-payee</code>, <code>fetch</code>) and which hosts it may reach. The node refuses an
+                ungranted call before the enclave runs. Revoke any time.
+              </li>
+              <li className="docli">
+                <b>Agent.</b> <code>pay_payee(&quot;landlord&quot;, &quot;500&quot;)</code> asks the enclave; a yes
+                returns the address to the T3 Spend server only, which then runs the normal card pipeline (your card
+                terms still apply). <code>private_fetch(url)</code> leaves the enclave with your credential injected
+                and comes back as <code>{"{ status, body }"}</code> with any echoed secret redacted.
+              </li>
+              <li className="docli">
+                <b>Activity.</b> Every enclave call, by you or in your name, is in the Terminal 3 activity log with the
+                labels the contract chose (<code>spend_op</code>, <code>allowed</code>, <code>host</code>), never a
+                value. The <Link href="/terminal3">vault page</Link> shows yours.
+              </li>
+            </ul>
+            <Note>
+              All Terminal 3 calls run in a small Node sidecar (<code>packages/t3</code>); the Bun server talks to it
+              over loopback. The Rust contract is in <code>contracts/spend</code>.
             </Note>
-            <p className="docp">
-              The demo merchant, <b>s0nder supply co.</b> at <code>/shop</code>, is a real storefront that accepts the
-              cards&apos; Visas. The catalog is priced at $5 or less because approved purchases move real USDC.
-            </p>
           </Section>
 
           {/* ---- Security ---- */}
@@ -689,7 +703,10 @@ droid     mcp add t3spend https://<host>/c/<secret>/mcp --type http`} />
                 [<code key="p">GET /tree</code>, "The card → sub-card tree"],
                 [<code key="p">GET /cards/:id/url</code>, "Reveal the card URL"],
                 [<code key="p">POST /cards/:id/rotate</code>, "Rotate the card secret (old URL dies)"],
-                [<code key="p">GET /cards/:id/fiat</code>, "The linked test-mode Visa (owner view)"],
+                [<code key="p">GET /t3/status · POST /t3/connect/start · /finish</code>, "Terminal 3 identity: status, SIWE challenge, signature back → DID (+ one-time enrolment)"],
+                [<code key="p">POST /t3/vault · DELETE /t3/vault</code>, "Seal / forget the owner's payee book + credentials (write-only)"],
+                [<code key="p">POST /t3/grant · /revoke · GET /t3/activity</code>, "Agent consent (Member Delegation) and the owner's activity-log slice"],
+                [<code key="p">GET /t3/traction?format=csv|json</code>, "Admin only: unique owner DIDs, calls, credits moved (real rows only)"],
                 [<code key="p">POST /cards/:id/freeze · /unfreeze</code>, "Reversible server-side pause / resume"],
                 [<code key="p">POST /cards/:id/revoke/prepare · /finalize</code>, "Client-signed on-chain revoke (sub-cards die server-side)"],
                 [<code key="p">POST /nuke/prepare · /finalize</code>, "Client-signed cascade nuke of every card"],
@@ -720,8 +737,6 @@ droid     mcp add t3spend https://<host>/c/<secret>/mcp --type http`} />
                 [<code key="m">ALL /c/:secret/mcp</code>, "Lane A: secret in the path"],
                 [<code key="m">ALL /mcp</code>, "Lane B (bearer) + Lane C (OAuth token)"],
                 [<code key="m">GET /supported · POST /verify · /settle</code>, "The ERC-7710 x402 facilitator (under /facilitator)"],
-                [<code key="m">GET /demo/premium-data</code>, "x402-protected demo seller (0.01 USDC)"],
-                [<code key="m">GET /shop/products · POST /shop/checkout</code>, "The demo merchant API"],
                 [<code key="m">GET /health</code>, "Liveness + engine version"],
               ]}
             />
@@ -730,15 +745,17 @@ droid     mcp add t3spend https://<host>/c/<secret>/mcp --type http`} />
           {/* ---- Self-hosting ---- */}
           <Section id="selfhost" title="Self-Hosting">
             <p className="docp">
-              A Bun monorepo, three packages: <code>engine</code> (the pure card engine), <code>server</code> (Hono:
-              REST + MCP + facilitator + Stripe webhook + demo shop) and <code>dashboard</code> (Next.js). Real money
-              moves on Base mainnet, so use small budgets.
+              A Bun monorepo, four packages: <code>engine</code> (the pure card engine), <code>server</code> (Hono: REST
+              + MCP + OAuth), <code>t3</code> (the Node sidecar that owns every Terminal 3 session) and{" "}
+              <code>dashboard</code> (Next.js), plus the Rust contract in <code>contracts/spend</code>.
             </p>
             <Code code={`bun install
-cp .env.example .env          # then set the two required vars below
+cp .env.example .env          # set the required vars below + T3N_API_KEY
 
-bun dev                       # server on :4070
-bun run --cwd packages/dashboard dev   # dashboard on :4071`} />
+cd packages/t3 && npm run setup && cd ../..   # once: org, agent, contract, vault map (ids saved to .env)
+bun run --cwd packages/t3 sidecar             # Terminal 3 sidecar on :4072 (Node)
+bun dev                                       # server on :4070
+bun run --cwd packages/dashboard dev          # dashboard on :4071`} />
             <h3>Required environment</h3>
             <Table
               head={["Var", "Purpose"]}
@@ -753,10 +770,11 @@ bun run --cwd packages/dashboard dev   # dashboard on :4071`} />
               head={["Var", "Purpose"]}
               rows={[
                 [<code key="e">T3SPEND_PUBLIC_MCP_BASE</code>, "Public origin for card URLs (also arms the MCP Host allowlist)"],
-                [<code key="e">T3SPEND_CORS_ORIGINS</code>, "Comma-separated allowed origins for the API + shop"],
-                [<code key="e">STRIPE_SECRET_KEY</code>, "Stripe TEST-mode key (sk_test_/rk_test_ only); enables the fiat leg"],
-                [<code key="e">T3SPEND_STRIPE_WEBHOOK_SECRET</code>, "Real-time auth webhook secret; unset = fiat leg disabled (503)"],
-                [<code key="e">T3SPEND_FIAT_SETTLEMENT</code>, "1 = approved Visa charges settle on-chain as real USDC"],
+                [<code key="e">T3SPEND_CORS_ORIGINS</code>, "Comma-separated allowed origins for the API"],
+                [<code key="e">T3N_API_KEY · T3N_ENVIRONMENT</code>, "Terminal 3 tenant key (sidecar + setup only) and testnet | production"],
+                [<code key="e">ORG_DID · AGENT_DID · AGENT_API_KEY · CONTRACT_ID</code>, "Written once by `npm run setup`; reused forever, never re-created"],
+                [<code key="e">T3_BRIDGE_URL · T3_BRIDGE_TOKEN</code>, "Server → sidecar loopback address and shared secret; token unset = Terminal 3 lane off"],
+                [<code key="e">T3_OWNER_CREDITS · T3_AGENT_INITIAL_CREDITS</code>, "One-time welcome credit per owner DID / agent credit at creation"],
                 [<code key="e">VENICE_API_KEY · VENICE_MODEL</code>, "Enables /cards/compile; pin the model id"],
                 [<code key="e">T3SPEND_DASHBOARD_BASE</code>, "Dashboard origin hosting the OAuth consent page"],
                 [<code key="e">T3SPEND_RPC_URL · NEXT_PUBLIC_BASE_RPC</code>, "Base RPC for server + client reads (default mainnet.base.org)"],
@@ -769,7 +787,7 @@ bun run --cwd packages/dashboard dev   # dashboard on :4071`} />
                 [<code key="e">T3SPEND_OAUTH_REDIRECT_HOSTS</code>, "If set, restricts OAuth https redirect-URI hosts to this allowlist (recommended in prod)"],
               ]}
             />
-            <h3>Contracts (Base mainnet · chain 8453)</h3>
+            <h3>Contracts (Base Sepolia · chain 84532; same addresses on Base mainnet)</h3>
             <Table
               head={["Contract", "Address"]}
               rows={[
