@@ -8,7 +8,12 @@
   ],
   "scripts": {
     "dev": "bun run --cwd packages/server dev",
-    "typecheck": "bun run --cwd packages/engine typecheck && bun run --cwd packages/server typecheck"
+    "dashboard": "bun run --cwd packages/dashboard dev",
+    "t3:setup": "cd packages/t3 && npm run setup",
+    "t3:sidecar": "cd packages/t3 && npm run sidecar",
+    "typecheck": "bun run --cwd packages/engine typecheck && bun run --cwd packages/server typecheck && bun run --cwd packages/dashboard typecheck && (cd packages/t3 && npm run typecheck)",
+    "test": "bun test packages/server packages/engine && (cd packages/t3 && npm test) && (cd contracts/spend && cargo test --target x86_64-unknown-linux-gnu)",
+    "build": "bun run --cwd packages/dashboard build && (cd contracts/spend && cargo build --release)"
   },
   "devDependencies": {
     "@types/bun": "latest",

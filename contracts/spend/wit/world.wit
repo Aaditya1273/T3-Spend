@@ -1,0 +1,42 @@
+// Host packages vendored from Terminal-3/agent-vault-starter (trinity release
+// testnet-v1.0.12): host:interfaces@2.4.0 and host:tenant@2.0.0. Importing
+// http + http-with-placeholders puts this contract in the tenant-http-placeholders
+// world: outbound HTTP leaves from inside the enclave, gated by the caller's
+// grant (`allowed_hosts`).
+package z:spend@0.1.0;
+
+world spend {
+  import host:tenant/tenant-context@2.0.0;
+  import host:interfaces/logging@2.4.0;
+  import host:interfaces/kv-store@2.4.0;
+  import host:interfaces/http@2.4.0;
+  import host:interfaces/http-with-placeholders@2.4.0;
+
+  export contracts;
+}
+
+interface contracts {
+  record generic-input {
+    input:        option<list<u8>>,
+    user-profile: option<list<u8>>,
+    context:      option<list<u8>>,
+  }
+
+  /// The owner saves their vault record: `{ payees: { name: { address, max_per_tx } },
+  /// credentials: { host: { header, value } } }`. Refused on a delegated call.
+  /// Output: { stored, payees, credentials }
+  store: func(req: generic-input) -> result<list<u8>, string>;
+
+  /// The owner deletes their record. Refused on a delegated call. Output: { deleted }
+  forget: func(req: generic-input) -> result<list<u8>, string>;
+
+  /// Agent (granted): may this payment go ahead? Input: { payee, amount } (USDC decimal).
+  /// Output: { allowed, address?, reason? }. The address is returned only when allowed,
+  /// so the T3 Spend server can build the transfer; the LLM never asked for it.
+  resolve-payee: func(req: generic-input) -> result<list<u8>, string>;
+
+  /// Agent (granted): HTTP call with the owner's credential for the URL's host injected
+  /// inside the enclave. Input: { url, method?, headers?, body? }. Output: { status, body }.
+  /// A body carrying `{{profile.*}}` markers goes through http-with-placeholders.
+  fetch: func(req: generic-input) -> result<list<u8>, string>;
+}

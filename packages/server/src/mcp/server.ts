@@ -18,15 +18,12 @@ import {
   RefusalError,
   agentRevokeSubcard,
   atomsToUsdc,
-  buildAttestationMessage,
-  buildAttestedReceipt,
   buildSubCardAuthMessage,
   buildX402Payload,
   canonicalSelector,
   cardState,
   declaredContractScope,
   finalizeX402Charge,
-  issueCardForDID,
   issueSubCard,
   isValidT3NDID,
   parseAtoms,
@@ -46,6 +43,7 @@ import {
 import { recoverMessageAddress } from "viem";
 import type { AppDeps } from "../deps";
 import { spendDeps, spendKey } from "../deps";
+import { BridgeError } from "../t3/bridge";
 
 
 const SERVER_INFO = { name: "t3-spend", version: "0.17.2" };
@@ -54,7 +52,8 @@ const SERVER_INFO = { name: "t3-spend", version: "0.17.2" };
 // keys discovery on this text and truncates at 2KB: keep it a compact routing guide.
 const INSTRUCTIONS = [
   "T3 Spend is the agent's spending card: a scoped, revocable spending authority granted by the card owner. The connection itself is the card; it holds no funds of its own and every action is checked against the card's terms (per-payment cap, period budget, expiry, allowlists).",
-  "Tools: `card` reports status, terms and remaining budget (check it before the first spend). `pay` sends USDC to a recipient or settles an x402 payment requirement. `paid_fetch` fetches an HTTP resource and pays its 402 challenge automatically. `execute` calls an allowlisted contract within the card's contract terms. `issue_subcard` mints a narrower child card for a sub-agent and returns its connection URL (treat it as a secret). `revoke_subcard` kills a child card and its descendants instantly. On fiat-linked cards, `fiat_pay` buys over Visa rails (simulated, test mode) from the same budget and `card_credentials` reveals the linked test Visa for merchant checkouts.",
+  "Tools: `card` reports status, terms and remaining budget (check it before the first spend). `pay` sends USDC to a recipient or settles an x402 payment requirement. `paid_fetch` fetches an HTTP resource and pays its 402 challenge automatically. `execute` calls an allowlisted contract within the card's contract terms. `issue_subcard` mints a narrower child card for a sub-agent and returns its connection URL (treat it as a secret). `revoke_subcard` kills a child card and its descendants instantly.",
+  "When the owner has connected Terminal 3: `pay_payee` pays a recipient BY NAME from the owner's private payee book (you never see the address; a Terminal 3 enclave answers yes/no against the owner's per-payee cap), and `private_fetch` calls an HTTPS API with the owner's stored credential injected inside the enclave (you never see the key). Prefer these over asking the user for addresses or API keys.",
   "A frozen card still answers `card` but refuses spends. Refusals name the violated term; read the message before retrying.",
 ].join("\n\n");
 
@@ -88,6 +87,8 @@ async function run(fn: () => Promise<unknown>): Promise<ToolResult> {
   } catch (e) {
     if (e instanceof RefusalError) return refused(e);
     if (e instanceof EngineError) return failed(`${e.stage}: ${e.message}`);
+    // the node's own words (reason, request_id) travel to the agent verbatim
+    if (e instanceof BridgeError) return { content: [{ type: "text", text: JSON.stringify(e.toJSON(), null, 2) }], isError: true };
     return failed(e instanceof Error ? e.message : String(e));
   }
 }
@@ -105,16 +106,7 @@ export function cardUrl(secret: string): string {
 // Server factory
 // ---------------------------------------------------------------------------
 
-/** Optional T3N identity context passed from the auth lane for attestation. */
-export type T3NAttestationContext = {
-  agentDid: string;
-  agentAddress: Address;
-  teeQuote?: string | null;
-  /** Whether the TEE attestation quote was cryptographically verified. */
-  teeVerified: boolean;
-};
-
-export function buildMcpServer(deps: AppDeps, card: CardRow, t3nCtx?: T3NAttestationContext | null): McpServer {
+export function buildMcpServer(deps: AppDeps, card: CardRow): McpServer {
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
   const sd: SpendDeps = spendDeps(deps);
   const now = () => Math.floor(Date.now() / 1000);
@@ -123,138 +115,11 @@ export function buildMcpServer(deps: AppDeps, card: CardRow, t3nCtx?: T3NAttesta
   // The tree-root key is constant for this card (no reparenting): resolve it once.
   const treeKey = spendKey(deps.store, card.id);
   const locked = <T>(fn: () => Promise<T>): Promise<T> => deps.spendMutex.run(treeKey, fn);
-
-  // ---- issue_card (only when authenticated via Lane D / T3N) ----
-  // Creates a DID-bound root card on the server. The card gets a server-custodied
-  // K_agent for delegation-chain operations; the agent authenticates via Lane D
-  // using its T3N DID binding.
-  if (t3nCtx) {
-    server.registerTool(
-      "issue_card",
-      {
-        title: "Issue a new card (T3N DID-bound)",
-        description:
-          "Create a new spending card bound to your T3N DID. The card is immediately bound to your DID so you can use it over Lane D (T3N auth headers). Returns the card URL and ID.",
-        inputSchema: {
-          name: z.string().min(1).max(80).describe("label for the card (shown in the owner's dashboard)"),
-          terms: z.object({
-            pay: z.object({
-              period: z.object({ amount: z.string(), seconds: z.number().int().min(60) }),
-              lifetime: z.object({ amount: z.string() }).optional(),
-            }).optional(),
-            contract: z.object({
-              targets: z.array(z.string().regex(/^0x[0-9a-fA-F]{40}$/)).min(1),
-              selectors: z.array(z.string()).min(1),
-              tokens: z.array(z.string().regex(/^0x[0-9a-fA-F]{40}$/)).min(1).optional(),
-              perTradeMax: z.string().optional(),
-            }).optional(),
-            expiry: z.number().int().optional(),
-            maxUses: z.number().int().min(1).optional(),
-            perTxMax: z.string().optional(),
-            merchants: z.array(z.string().regex(/^0x[0-9a-fA-F]{40}$/)).optional(),
-            subcards: z.boolean().optional(),
-          }).describe("card terms; only pay, contract, expiry, and basic limits are supported on root cards"),
-        },
-        annotations: { destructiveHint: true, idempotentHint: false, openWorldHint: false },
-      },
-      async (args: { name: string; terms: unknown }) =>
-        run(async () => {
-          if (!deps.userSigner) {
-            throw new EngineError("api", "no signer configured (T3SPEND_DEV_USER_PK)");
-          }
-          // Use the same userId convention as the test helpers: lowercased dev signer address
-          const signerAddress = deps.userSigner.address;
-          // Find existing user by address so we reuse their actual id
-          const existingUser = deps.store.getUserByAddress(signerAddress);
-          const userId = existingUser?.id ?? signerAddress.toLowerCase();
-          if (!existingUser) {
-            deps.store.upsertUser({ id: userId, address: signerAddress });
-          }
-          const result = await issueCardForDID(
-            { store: deps.store, userSigner: deps.userSigner, revocationNonceOverride: 0n },
-            {
-              userId,
-              name: args.name,
-              terms: args.terms as CardTerms,
-              agentDid: t3nCtx.agentDid,
-              agentAddress: t3nCtx.agentAddress,
-            },
-          );
-          return {
-            card_id: result.cardId,
-            card_url: cardUrl(result.secret),
-            terms: result.terms,
-            agent_did: t3nCtx.agentDid,
-          };
-        }),
-    );
-
-    // ---- attest_charge (T3N only: agent signs to prove it authorized a charge) ----
-    server.registerTool(
-      "attest_charge",
-      {
-        title: "Attest a charge with your T3N key",          description:
-          "After a pay or execute confirms, call this with the charge_id (returned in the receipt) and your EIP-191 signature over the attestation message to produce a cryptographically attested receipt. The attestation proves your agent DID authorized the specific transaction and is chain-of-custody verifiable off-chain.\n\nBuild the EIP-191 message yourself: `t3spend:t3n-attest:<chargeId>:<cardId>:<txHash>:<timestamp>` (use buildAttestationMessage from @t3spend/engine). Sign it with your T3N key and pass the result + the timestamp you used. The timestamp is REQUIRED for pre-signing (omitting it forces the server to use `now()`, causing signature mismatch due to clock skew).",
-        inputSchema: {
-          charge_id: z.string().describe("the charge ID from a pay or execute receipt"),
-          signature: z.string().regex(/^0x[0-9a-fA-F]{130}$/).describe("EIP-191 signature over the attestation message: `t3spend:t3n-attest:<chargeId>:<cardId>:<txHash>:<timestamp>`"),
-          timestamp: z.number().int().min(1e9).describe("Unix seconds you used when building the attestation message (required for pre-signing; server verifies against this value)"),
-        },
-        annotations: { readOnlyHint: true, openWorldHint: false },
-      },
-      async (args: { charge_id: string; signature: string; timestamp?: number }) =>
-        run(async () => {
-          const charge = sd.store.getCharge(args.charge_id);
-          if (!charge) {
-            throw new RefusalError("invalid_terms", "charge not found");
-          }
-          if (charge.card_id !== card.id) {
-            throw new RefusalError("invalid_terms", "charge does not belong to this card");
-          }
-
-          // The agent supplies the timestamp so it can pre-sign the attestation
-          // message before sending the request. Use args.timestamp when present
-          // (avoids clock-skew mismatch between agent and server).
-          const at = args.timestamp ?? now();
-          let recovered: Address;
-          const message = buildAttestationMessage(
-            charge.id,
-            card.id,
-            charge.tx_hash,
-            at,
-          );
-          try {
-            recovered = await recoverMessageAddress({ message, signature: args.signature as Hex });
-          } catch {
-            throw new RefusalError("invalid_terms", "signature recovery failed");
-          }
-
-          if (recovered.toLowerCase() !== t3nCtx.agentAddress.toLowerCase()) {
-            throw new RefusalError("invalid_terms", "signature does not match agent DID key");
-          }
-
-          const amount = (Number(charge.amount_atoms) / 1e6).toFixed(6);
-          const fee = (Number(charge.fee_atoms) / 1e6).toFixed(6);
-
-          const receipt = buildAttestedReceipt(
-            t3nCtx.agentDid,
-            t3nCtx.agentAddress.toLowerCase() as Address,
-            charge.id,
-            card.id,
-            charge.tx_hash,
-            amount,
-            fee,
-            t3nCtx.teeQuote ?? null,
-            t3nCtx.teeVerified,
-          );
-
-          return {
-            ...receipt,
-            signature: args.signature,
-          };
-        }),
-    );
-  }
+  // The Terminal 3 identity behind this card tree: the ROOT owner's DID and the functions
+  // they last granted the agent. The tool list mirrors the grant; the enclave enforces it.
+  const rootUserId = sd.store.ancestorChain(card.id).at(-1)?.user_id ?? card.user_id;
+  const t3Owner = deps.bridge ? deps.t3.getOwnerByUser(rootUserId) : null;
+  const granted = t3Owner ? deps.t3.grantedFunctions(rootUserId) : new Set<string>();
 
   // ---- card (always) ----
   server.registerTool(
@@ -284,7 +149,6 @@ export function buildMcpServer(deps: AppDeps, card: CardRow, t3nCtx?: T3NAttesta
           tx: c.tx_hash,
           memo: c.memo,
           at: iso(c.created_at),
-          ...(t3nCtx ? { agent_did: t3nCtx.agentDid } : {}),
         }));
         // The card's funds/execution account: the ROOT delegator, where this card's
         // USDC lives and where any contract output (e.g. swapped WETH) returns. It is
@@ -299,9 +163,81 @@ export function buildMcpServer(deps: AppDeps, card: CardRow, t3nCtx?: T3NAttesta
           expires_at: iso(state?.expires_at),
           period_resets_at: iso(state?.period_resets_at),
           recent_charges: charges,
+          terminal3: t3Owner
+            ? { owner_did: t3Owner.did, granted: [...granted], tools: [...(granted.has("resolve-payee") && card.terms.pay ? ["pay_payee"] : []), ...(granted.has("fetch") ? ["private_fetch"] : [])] }
+            : null,
         };
       }),
   );
+
+  // ---- pay_payee (Terminal 3: pay-capable card + owner granted resolve-payee) ----
+  // The agent names a payee; the enclave answers yes/no against the owner's private
+  // payee book and returns the address to THIS server only, which then runs the normal
+  // spend pipeline (card terms still apply). The LLM never holds an address.
+  if (card.terms.pay && t3Owner && deps.bridge && granted.has("resolve-payee")) {
+    const bridge = deps.bridge;
+    server.registerTool(
+      "pay_payee",
+      {
+        title: "Pay a named payee (Terminal 3 vault)",
+        description:
+          "Send USDC to one of the owner's saved payees BY NAME (e.g. \"landlord\", \"coffee\"). You never see the address: a Terminal 3 enclave checks the owner's private payee book and per-payee cap, then this card pays within its own limits. Refusals: payee_not_allowed (unknown_payee, over_payee_max, no_vault) plus the usual card refusals.",
+        inputSchema: {
+          payee: z.string().min(1).max(64).describe("payee name exactly as the owner saved it"),
+          amount: z.string().regex(/^\d+(\.\d{1,6})?$/).describe("USDC amount, decimal string, e.g. \"12.50\""),
+          memo: z.string().max(280).optional().describe("what this payment is for"),
+          idempotency_key: z.string().max(128).optional().describe("same key -> same charge (safe retries)"),
+        },
+        annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
+      },
+      async (args: { payee: string; amount: string; memo?: string; idempotency_key?: string }) =>
+        run(async () => {
+          const r = await bridge.resolvePayee(t3Owner.did, args.payee, args.amount);
+          if (!r.allowed || !r.address) {
+            throw new RefusalError("payee_not_allowed", `the owner's vault refused: ${r.reason ?? "not allowed"}`, {
+              payee: args.payee,
+              reason: r.reason ?? "not_allowed",
+            });
+          }
+          return locked(() =>
+            spend(sd, card.id, {
+              kind: "pay",
+              mode: "pay",
+              to: r.address as Address,
+              amountAtoms: usdcToAtoms(args.amount),
+              memo: args.memo ?? `payee: ${args.payee}`,
+              idempotencyKey: args.idempotency_key,
+            }),
+          );
+        }),
+    );
+  }
+
+  // ---- private_fetch (Terminal 3: owner granted fetch) ----
+  // The request leaves from inside the enclave with the owner's credential for that host
+  // injected; egress is limited to the hosts the owner allowed in their grant.
+  if (t3Owner && deps.bridge && granted.has("fetch")) {
+    const bridge = deps.bridge;
+    server.registerTool(
+      "private_fetch",
+      {
+        title: "Fetch with the owner's private credential (Terminal 3)",
+        description:
+          "Call an HTTPS API on the owner's behalf. A Terminal 3 enclave adds the owner's stored credential for that host (you never see it) and only hosts the owner allowed are reachable (egress-denied otherwise). Returns { status, body } with the body truncated to 32KB and any echoed credential redacted.",
+        inputSchema: {
+          url: z.string().url().startsWith("https://").describe("the https URL"),
+          method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional().describe("default GET"),
+          headers: z.record(z.string().max(4096)).optional().describe("extra request headers (the credential header is always the owner's)"),
+          body: z.string().max(32_768).optional().describe("request body as text (JSON etc.)"),
+        },
+        annotations: { openWorldHint: true },
+      },
+      async (args: { url: string; method?: string; headers?: Record<string, string>; body?: string }) =>
+        // many APIs (GitHub among them) refuse requests without a User-Agent; the enclave
+        // passes caller headers through, so give it one unless the agent set its own
+        run(() => bridge.fetch(t3Owner.did, { ...args, headers: { "user-agent": "t3spend-vault/0.1", ...(args.headers ?? {}) } })),
+    );
+  }
 
   // ---- pay (cards with a pay capability) ----
   if (card.terms.pay) {

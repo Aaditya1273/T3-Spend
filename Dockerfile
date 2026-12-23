@@ -1,39 +1,28 @@
-# T3 Spend — production Docker image
-# Single-stage build for a Bun monorepo.
+# T3 Spend — production image: Bun (server) + Node 22 (Terminal 3 sidecar) in one container.
 #
-# Deploy on Render:
-#   Option A (this Dockerfile): New Web Service → Runtime: Docker
-#   Option B (simpler):         New Web Service → Runtime: Node
-#                                Build: bun install
-#                                Start: bun run --cwd packages/server start
-#                                No Dockerfile needed.
+# Deploy on Render: New Web Service → Runtime: Docker. Mount a persistent disk at /data.
+# Required env: T3SPEND_MASTER_KEY, T3SPEND_ADMIN_TOKEN, T3SPEND_PRIVY_APP_ID,
+#   T3N_API_KEY, ORG_DID, AGENT_DID, AGENT_API_KEY, CONTRACT_ID, T3_BRIDGE_TOKEN
+#   (run `npm run setup` in packages/t3 locally ONCE and copy the ids from your .env).
 
-FROM oven/bun:1-slim
+FROM node:22-slim
+
+# bun for the server + workspace install
+RUN npm install -g bun@1 && node --version && bun --version
 
 WORKDIR /app
-
-# Copy the monorepo (node_modules excluded by .dockerignore)
 COPY . .
+RUN bun install --production --frozen-lockfile
 
-# Install production dependencies
-RUN bun install --production
-
-# Create a writable data directory for SQLite (Render runs the container
-# as a non-root user, so make /data world-writable for compatibility).
-# Mount a Render persistent disk at /data for durable storage across restarts.
+# writable SQLite location (mount a persistent disk here)
 RUN mkdir -p /data && chmod 1777 /data
-
-# Default the database to the writable /data directory.
-# Override with T3SPEND_DB_PATH env var for custom paths or persistent disks.
 ENV T3SPEND_DB_PATH=/data/t3spend.sqlite
+ENV T3_BRIDGE_URL=http://127.0.0.1:4072
+ENV T3_SIDECAR_PORT=4072
 
-# Render sets PORT automatically; fallback to 10000
 EXPOSE 10000
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://localhost:' + (process.env.PORT || '10000') + '/health').then(r => {if(!r.ok)throw new Error()}).catch(() => process.exit(1))"
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-  CMD bun -e "fetch('http://localhost:' + (process.env.PORT || '10000') + '/health').then(r => {if(!r.ok)throw new Error}).catch(() => process.exit(1))"
-
-USER bun
-
-ENTRYPOINT ["bun", "run", "--cwd", "packages/server", "start"]
+USER node
+ENTRYPOINT ["sh", "scripts/start.sh"]

@@ -60,6 +60,14 @@ export function Cockpit({
           </Link>
         )}
         <div className="railfoot">
+          {/* Terminal 3: the owner's private vault + agent consent + enclave activity */}
+          <Link className="raillink" href="/terminal3" title="Terminal 3 vault" aria-label="Terminal 3 vault" data-testid="rail-t3">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+              <rect x="4" y="10" width="16" height="10" rx="2" />
+              <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+              <circle cx="12" cy="15" r="1.2" />
+            </svg>
+          </Link>
           {/* the reference: a quiet link out to /docs, riding the same utility tier
               as the network dot and the theme toggle */}
           <Link className="raillink" href="/docs" title="Documentation" aria-label="Documentation">

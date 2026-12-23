@@ -13,7 +13,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, type Variants } from "motion/react";
-import { api, type CardState, type FiatCard, type TreeNode } from "@/lib/api";
+import { api, type CardState, type TreeNode } from "@/lib/api";
 import type { useRemit } from "../useRemit";
 import { CardHero } from "./CardHero";
 import { ConnectOverlay } from "./ConnectOverlay";
@@ -87,26 +87,6 @@ export function Dossier({
 
   // the bottom pane toggle survives card swaps (compare terms across cards)
   const [tab, setTab] = useState<Tab>("activity");
-
-  // the linked test-mode Visa per card (owner view) · fetched once per card,
-  // cached for the session so swapping back never flickers the PAN
-  const [fiatMap, setFiatMap] = useState<Map<string, FiatCard>>(new Map());
-  useEffect(() => {
-    // "specimen" is the tour's local-only card · it has no server row to fetch
-    if (!heroId || heroId === "specimen" || fiatMap.has(heroId)) return;
-    let live = true;
-    api
-      .fiatCard(heroId)
-      .then((f) => {
-        if (live) setFiatMap((m) => new Map(m).set(heroId, f));
-      })
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-    // fiatMap intentionally not a dep: the has() guard already de-dupes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [heroId]);
 
   // Connect state lives here so the verb can open the credential overlay ·
   // the page never moves. Switching cards drops the previous credential.
@@ -183,7 +163,6 @@ export function Dossier({
           currentId={currentId ?? heroId}
           kmap={kmap}
           kAgent={kAgent}
-          fiatMap={fiatMap}
           onSelect={onSelect}
           onIssue={onIssue}
         />
@@ -297,7 +276,6 @@ function Carousel({
   currentId,
   kmap,
   kAgent,
-  fiatMap,
   onSelect,
   onIssue,
 }: {
@@ -305,7 +283,6 @@ function Carousel({
   currentId?: string | null;
   kmap: Map<string, string>;
   kAgent?: string;
-  fiatMap?: Map<string, FiatCard>;
   onSelect?: (cardId: string) => void;
   onIssue?: () => void;
 }) {
@@ -404,8 +381,6 @@ function Carousel({
                 card={n.card}
                 holder={n.card.name}
                 agentAddress={kmap.get(n.card.card_id) ?? (active ? kAgent : undefined)}
-                fiat={fiatMap?.get(n.card.card_id)}
-                fiatPending={active && !isDead(n.card.status) && !fiatMap?.has(n.card.card_id)}
                 flipped={active && flipped}
                 onFlip={() => active && setFlipped((f) => !f)}
               />

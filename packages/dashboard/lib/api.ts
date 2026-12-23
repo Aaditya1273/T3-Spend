@@ -75,9 +75,10 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   }
   // a non-JSON ERROR body (edge/proxy HTML on 502/503) falls back to the status
   // line; a malformed or cut-off body on a 2xx must SURFACE, never return null-as-T
-  let body: { message?: string; error?: string } | null = null;
+  type ErrBody = { message?: string; error?: string; reason?: string; request_id?: string };
+  let body: ErrBody | null = null;
   try {
-    body = (await res.json()) as { message?: string; error?: string } | null;
+    body = (await res.json()) as ErrBody | null;
   } catch (e) {
     if (res.ok) {
       if (e instanceof DOMException && (e.name === "TimeoutError" || e.name === "AbortError")) {
@@ -86,7 +87,13 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
       throw new Error("malformed response body");
     }
   }
-  if (!res.ok) throw new Error(body?.message ?? body?.error ?? `http ${res.status}`);
+  if (!res.ok) {
+    // Terminal 3 failures carry the node's own reason + request id: show them verbatim
+    const parts = [body?.message ?? body?.error ?? `http ${res.status}`];
+    if (body?.reason) parts.push(`reason: ${body.reason}`);
+    if (body?.request_id) parts.push(`request ${body.request_id}`);
+    throw new Error(parts.join(" · "));
+  }
   return body as T;
 }
 
@@ -156,38 +163,55 @@ export type Charge = {
   at: number;
 };
 
-/** the linked test-mode Visa (owner view) · linked:false when no fiat lane */
-export type FiatCard = {
-  linked: boolean;
-  brand?: string;
-  last4?: string;
-  exp_month?: number;
-  exp_year?: number;
-  number?: string | null;
-  cvc?: string | null;
-  cardholder_name?: string | null;
+// --- Terminal 3 (the owner's private vault + agent consent) ---
+export type T3Grant = { functions: string[]; allowed_hosts: string[]; window?: unknown } | null;
+export type T3Status = {
+  enabled: boolean;
+  connected: boolean;
+  did: string | null;
+  enrolled: boolean;
+  funded_credits: number | null;
+  grant: T3Grant;
+  agent_did: string | null;
+  balance: { available: number; reserved: number } | null;
+  enrol_error?: string | null;
 };
+export type T3Payee = { address: string; max_per_tx: string };
+export type T3Credential = { header: string; value: string };
+export type T3VaultRecord = { payees: Record<string, T3Payee>; credentials: Record<string, T3Credential> };
+export type T3ActivityEntry = {
+  seq_no: number;
+  timestamp_ms: number;
+  caller_type: string;
+  actor: string;
+  on_behalf_of: string;
+  function: string;
+  outcome: string;
+  custom?: Record<string, string>;
+};
+export type T3ActivityPage = { entries: T3ActivityEntry[]; next_seq: number | null };
 
 export const api = {
-  // --- T3N DID binding & issuance ---
-  bindCardToDID: (cardId: string, agentDid: string, agentAddress?: string) =>
-    call<{ card_id: string; agent_did: string; agent_address: string; bound: boolean }>(`/cards/${cardId}/bind-did`, {
+  // --- Terminal 3 lane ---
+  t3Status: () => call<T3Status>("/t3/status"),
+  t3ConnectStart: () => call<{ session_id: string; message: string }>("/t3/connect/start", { method: "POST", body: "{}" }),
+  t3ConnectFinish: (sessionId: string, signature: string) =>
+    call<T3Status>("/t3/connect/finish", {
       method: "POST",
-      body: JSON.stringify({ agent_did: agentDid, ...(agentAddress ? { agent_address: agentAddress } : {}) }),
+      body: JSON.stringify({ session_id: sessionId, signature }),
+      signal: timeoutSignal(60_000),
     }),
-  unbindCardDID: (cardId: string) =>
-    call<{ card_id: string; bound: boolean }>(`/cards/${cardId}/unbind-did`, { method: "POST", body: "{}" }),
-  /** Issue a card bound to an agent's did:t3n identifier (server-signed, admin only). */
-  issueCardForDID: (name: string, terms: CardTermsInput, agentDid: string, agentAddress?: string) =>
-    call<{ card_id: string; card_url: string; agent_did: string; agent_address: string; terms: CardTermsInput }>(
-      "/cards/issue-for-did",
-      {
-        method: "POST",
-        body: JSON.stringify({ name, terms, agent_did: agentDid, ...(agentAddress ? { agent_address: agentAddress } : {}) }),
-      },
-    ),
+  t3Enroll: () => call<T3Status>("/t3/enroll", { method: "POST", body: "{}" }),
+  t3StoreVault: (record: T3VaultRecord) =>
+    call<{ stored: boolean; payees: number; credentials: number }>("/t3/vault", { method: "POST", body: JSON.stringify({ record }) }),
+  t3ForgetVault: () => call<{ deleted: boolean }>("/t3/vault", { method: "DELETE" }),
+  t3Grant: (functions: string[], allowedHosts: string[]) =>
+    call<T3Status>("/t3/grant", { method: "POST", body: JSON.stringify({ functions, allowed_hosts: allowedHosts }) }),
+  t3Revoke: () => call<T3Status>("/t3/revoke", { method: "POST", body: "{}" }),
+  t3Disconnect: () => call<T3Status>("/t3/disconnect", { method: "POST", body: "{}" }),
+  t3Activity: (beforeSeq?: number) =>
+    call<T3ActivityPage>(`/t3/activity${beforeSeq ? `?before_seq=${beforeSeq}` : ""}`),
 
-  // --- Privy lane: onboard + client-signed issuance ---
   // --- Privy lane: onboard + client-signed issuance ---
   // proof = personal_sign("remit-onboard:v1:<did>") · binds the wallet to THIS login
   onboard: (address: string, auth7702: Wire7702Auth, proof: Hex) =>
@@ -219,7 +243,6 @@ export const api = {
   cards: () => call<CardState[]>("/cards"),
   card: (id: string) => call<CardState & { charges: Charge[]; k_agent_address: string }>(`/cards/${id}`),
   url: (id: string) => call<{ card_url: string }>(`/cards/${id}/url`),
-  fiatCard: (id: string) => call<FiatCard>(`/cards/${id}/fiat`),
   rotate: (id: string) => call<{ card_url: string }>(`/cards/${id}/rotate`, { method: "POST" }),
   freeze: (id: string) => call<{ status: string }>(`/cards/${id}/freeze`, { method: "POST" }),
   unfreeze: (id: string) => call<{ status: string }>(`/cards/${id}/unfreeze`, { method: "POST" }),

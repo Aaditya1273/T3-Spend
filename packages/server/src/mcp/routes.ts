@@ -12,47 +12,13 @@
 
 import { Hono } from "hono";
 import { StreamableHTTPTransport } from "@hono/mcp";
-import {
-  hashCardSecret,
-  type CardKind,
-  type CardRow,
-  type CompiledCard,
-  type WireDelegation,
-} from "@t3spend/engine";
+import { hashCardSecret, type CardRow } from "@t3spend/engine";
 import type { Context } from "hono";
-import type { Address } from "viem";
 import { envInt, type AppDeps } from "../deps";
 import { RateLimiter, clientIp } from "../ratelimit";
 import { acceptedResources, resourceMetadataUrl } from "../oauth/routes";
 import { ACCESS_TOKEN_PREFIX, type OAuthStore } from "../oauth/store";
-import { buildMcpServer, type T3NAttestationContext } from "./server";
-import { T3N_HEADERS, verifyT3NRequest } from "./t3n-auth";
-
-/** Build a minimal virtual card for T3N issuance-only sessions where the agent
- * authenticates before any card is bound. The virtual card has empty terms so
- * only the `issue_card` tool registers; all other spend/execute/subcard tools
- * are absent. The virtual card is NEVER stored — it exists only for the lifetime
- * of this one MCP request. */
-function virtualCard(agentAddress: Address): CardRow {
-  return {
-    id: "t3n-issuance-session",
-    user_id: "t3n-issuance",
-    parent_card_id: null,
-    name: "t3n issuance session",
-    secret_hash: "",
-    secret_enc: null,
-    terms: { subcards: false },
-    kind: "pay" as CardKind,
-    compiled: { kind: "pay", rootCaveats: [], orGroups: null, carvePolicy: { perTxMaxAtoms: null, merchants: null }, periodStartDate: null, terms: { subcards: false } } as CompiledCard,
-    delegation: { delegate: agentAddress, delegator: agentAddress, authority: "0x", caveats: [], salt: "0x", signature: "0x" } as WireDelegation,
-    k_agent_enc: new Uint8Array(0), // treated as DID-bound (no server-custodied key)
-    k_agent_address: agentAddress,
-    t3n_did: null,
-    t3n_binding_json: null,
-    status: "active",
-    created_at: 0,
-  };
-}
+import { buildMcpServer } from "./server";
 
 // Reject oversized MCP bodies before parsing (cheap DoS guard). 1 MiB is generous for
 // JSON-RPC tool calls; paid_fetch returns are server-fetched, never request bodies.
@@ -101,7 +67,6 @@ export function mcpRoutes(deps: AppDeps, oauth: OAuthStore): Hono {
     const nowSec = Math.floor(nowMs / 1000);
     let card: CardRow | null = null;
     let miss = "unknown card";
-    let t3nCtx: T3NAttestationContext | null = null;
 
     // DNS-rebinding guard: when a canonical host is configured, reject mismatched Host
     // headers (a rebinding attack points a victim's browser DNS at our IP with its own
@@ -128,64 +93,19 @@ export function mcpRoutes(deps: AppDeps, oauth: OAuthStore): Hono {
     if (len > MAX_BODY_BYTES) return c.json({ error: "payload too large" }, 413, { Connection: "close" });
 
     if (!credential) {
-      // --- Lane D: T3N DID authentication (no bearer credential) ---
-      const t3nDid = c.req.header(T3N_HEADERS.DID);
-      const t3nSig = c.req.header(T3N_HEADERS.SIGNATURE);
-      const t3nTs = c.req.header(T3N_HEADERS.TIMESTAMP);
-
-      if (t3nDid && t3nSig && t3nTs && deps.t3n?.enabled) {
-        const result = await verifyT3NRequest(deps.store, {
-          did: t3nDid,
-          signature: t3nSig,
-          timestamp: t3nTs,
-          attestation: c.req.header(T3N_HEADERS.ATTESTATION),
-        }, nowSec);
-
-        if (result.authenticated) {
-          // Always set t3nCtx when T3N auth succeeds — even without a bound card,
-          // so the agent can use the `issue_card` tool to create one.
-          if (result.identity.publicKey) {
-            t3nCtx = {
-              agentDid: result.identity.did,
-              agentAddress: result.identity.publicKey,
-              teeQuote: c.req.header(T3N_HEADERS.ATTESTATION) ?? null,
-              teeVerified: result.teeVerified,
-            };
-          }
-          if (result.card) {
-            card = result.card;
-          } else {
-            // No card bound yet — use a virtual card for the issuance session.
-            // Only the `issue_card` tool will be visible (others require real terms).
-            card = virtualCard(
-              (result.identity.publicKey ?? "0x0000000000000000000000000000000000000000") as Address,
-            );
-          }
-        } else {
-          if (!badSecret.allow(clientIp(c), nowMs)) return c.json({ error: "too many requests" }, 429);
-          return unauthorized(c, result.error ?? "t3n auth failed", oauthLane);
-        }
-      } else {
-        await drain(c);
-        return unauthorized(c, "missing credential", oauthLane);
-      }
+      await drain(c);
+      return unauthorized(c, "missing credential", oauthLane);
+    }
+    // secret URL (Lane A/B) or OAuth access token (Lane C)
+    if (oauthLane && credential.startsWith(ACCESS_TOKEN_PREFIX)) {
+      const row = oauth.getByAccessToken(credential);
+      card = row && (!row.resource || acceptedResources().includes(row.resource)) ? deps.store.getCard(row.card_id) : null;
+      miss = "invalid or expired access token";
     } else {
-      // --- Existing auth lanes: secret URL (Lane A/B) or OAuth (Lane C) ---
-      if (oauthLane && credential.startsWith(ACCESS_TOKEN_PREFIX)) {
-        const row = oauth.getByAccessToken(credential);
-        card = row && (!row.resource || acceptedResources().includes(row.resource)) ? deps.store.getCard(row.card_id) : null;
-        miss = "invalid or expired access token";
-      } else {
-        card = deps.store.getCardBySecretHash(hashCardSecret(credential));
-      }
-      if (!card && credential.startsWith(ACCESS_TOKEN_PREFIX)) {
-        card = deps.store.getCardBySecretHash(hashCardSecret(credential));
-      }
-      if (!card) {
-        await drain(c);
-        if (!badSecret.allow(clientIp(c), nowMs)) return c.json({ error: "too many requests" }, 429);
-        return unauthorized(c, miss, oauthLane);
-      }
+      card = deps.store.getCardBySecretHash(hashCardSecret(credential));
+    }
+    if (!card && credential.startsWith(ACCESS_TOKEN_PREFIX)) {
+      card = deps.store.getCardBySecretHash(hashCardSecret(credential));
     }
     if (!card) {
       await drain(c);
@@ -215,7 +135,7 @@ export function mcpRoutes(deps: AppDeps, oauth: OAuthStore): Hono {
     // next pooled request (empirically reproduced in the conformance suite).
     if (c.req.method === "POST") await drain(c);
     // frozen cards still ANSWER (locked): `card` reports status, spend tools refuse
-    const server = buildMcpServer(deps, card, t3nCtx);
+    const server = buildMcpServer(deps, card);
     const transport = new StreamableHTTPTransport({ sessionIdGenerator: undefined });
     await server.connect(transport);
     return transport.handleRequest(c);
