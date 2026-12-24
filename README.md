@@ -6,6 +6,7 @@ An agent gets a scoped, revocable USDC card over MCP (budget per period, per-pay
 
 Built for the Terminal 3 Build+Scale Agent Micro Grant. Testnet (T3N testnet, Base Sepolia).
 
+- **Judges' guide:** [JUDGES.md](JUDGES.md), every claim with its file and a verify command
 - **Live dashboard:** _set after deploy (see LAUNCH.md)_
 - **Live API / MCP:** _set after deploy_
 - **Demo video:** _link after recording (DEMO_SCRIPT.md)_
@@ -13,6 +14,8 @@ Built for the Terminal 3 Build+Scale Agent Micro Grant. Testnet (T3N testnet, Ba
 ## The problem
 
 Agents that spend money need two things their operator should never paste into a chat window: *where the money goes* (addresses) and *what the agent is allowed to buy with* (API keys). Today both end up in the prompt, the agent's memory and the provider's logs. A card with a budget caps the damage; it does not stop the leak.
+
+The leak is already measurable. GitGuardian's State of Secrets Sprawl 2026 counted 28.65 million new hardcoded secrets in public GitHub commits in 2025, with leaks of AI-service credentials up 81% year on year ([report](https://blog.gitguardian.com/the-state-of-secrets-sprawl-2026/)). Agent prompts and tool traces are the next place those keys land.
 
 T3 Spend keeps the card and moves the secrets into hardware: the owner seals a payee book and per-host credentials inside a Terminal 3 contract and grants the agent two narrow functions. Every call is metered to the owner's own T3N DID and lands in the Terminal 3 activity log.
 
@@ -118,6 +121,10 @@ Full list with comments: `.env.example`.
 ## Traction, honestly
 
 `/admin/traction` (admin token) and `GET /api/t3/traction?format=csv|json` report unique owner DIDs, calls per DID (agent vs owner, success vs denied) and credits moved per DID. Every row is copied from the Terminal 3 activity log; nothing is synthesised. Demo-mode rows are tagged `demo=1` and excluded from every number and export. There is no seeding of users, DIDs or traffic.
+
+## What was built for this grant
+
+Before (commit `3b6ae3c` and earlier): the card engine, MCP server, OAuth and dashboard, inherited from the `remit` codebase, plus an unsafe DID header lane. During the grant window (commits `142f62c` to `HEAD`, 11 to 24 Dec 2026): the Rust TEE contract, the Node sidecar and setup, the owner identity flow, `/api/t3/*`, the `pay_payee` and `private_fetch` tools, the `/terminal3` and `/admin/traction` pages, the tests in `packages/server/test/t3.test.ts` and `packages/t3/test`, and the removal of the old DID lane and the fictional fiat features. Full decision log: `PLAN.md`.
 
 ## Limits and known gaps
 

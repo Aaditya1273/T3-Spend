@@ -35,3 +35,6 @@ packages/*/scripts/*.workflow.js
 CHANGELOG.md
 hkthon.md
 railway.json
+
+# local research material, never committed
+research-bundle.zip
